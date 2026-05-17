@@ -1,0 +1,975 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ASAP D-COM 2026</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=IBM+Plex+Mono:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+<!-- Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getDatabase, ref, set, onValue, push, serverTimestamp, onDisconnect }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyD58uqIw4-8nZe2HfX33H6P25vuZOJ6a4k",
+    authDomain: "d-com-2026.firebaseapp.com",
+    databaseURL: "https://d-com-2026-default-rtdb.firebaseio.com",
+    projectId: "d-com-2026",
+    storageBucket: "d-com-2026.firebasestorage.app",
+    messagingSenderId: "544981261862",
+    appId: "1:544981261862:web:e35fbb093d030d3e2750e7"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getDatabase(app);
+
+  let myId = null;
+  let myName = '';
+  let myAvatar = '🦊';
+  let myStatus = 'Available';
+  let myLocation = '';
+  let isConnected = false;
+
+  // Check if Firebase is configured
+  function isConfigured() {
+    return firebaseConfig.apiKey !== "YOUR_API_KEY";
+  }
+
+  window.joinTeam = function() {
+    const name = document.getElementById('nameInput').value.trim();
+    if (!name) {
+      document.getElementById('nameInput').style.borderColor = 'var(--red)';
+      return;
+    }
+    myName = name;
+    myId = 'user_' + Date.now();
+
+    document.getElementById('setupScreen').style.display = 'none';
+    document.getElementById('mainApp').style.display = 'block';
+    document.getElementById('meNameDisplay').textContent = myName;
+    document.getElementById('meAvatarDisplay').textContent = myAvatar;
+
+    if (!isConfigured()) {
+      showDemoMode();
+      return;
+    }
+
+    // Write my presence to Firebase
+    const memberRef = ref(db, `dcom2026/members/${myId}`);
+    set(memberRef, {
+      name: myName,
+      avatar: myAvatar,
+      status: 'Available',
+      location: '',
+      joinedAt: serverTimestamp()
+    });
+
+    // Remove on disconnect
+    onDisconnect(memberRef).remove();
+    isConnected = true;
+
+    // Listen to all members
+    onValue(ref(db, 'dcom2026/members'), (snap) => {
+      const data = snap.val() || {};
+      renderMembers(data);
+    });
+
+    // Listen to chat
+    onValue(ref(db, 'dcom2026/chat'), (snap) => {
+      const data = snap.val() || {};
+      renderChat(data);
+    });
+
+    showToast(`Welcome, ${myName}! Connected to D-COM 2026 🔥`);
+  };
+
+  window.setMyStatus = function(el, status, icon) {
+    document.querySelectorAll('.status-opt').forEach(o => o.classList.remove('active'));
+    el.classList.add('active');
+    myStatus = status;
+    updateMeDisplay(icon + ' ' + status);
+    if (isConnected) {
+      set(ref(db, `dcom2026/members/${myId}/status`), status);
+      set(ref(db, `dcom2026/members/${myId}/statusIcon`), icon);
+    }
+    showToast('Status updated → ' + status);
+  };
+
+  window.shareLocation = function(btn, loc) {
+    document.querySelectorAll('.location-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+    myLocation = loc;
+    if (isConnected) {
+      set(ref(db, `dcom2026/members/${myId}/location`), loc);
+    }
+    sendChatMessage(`📍 I'm now at ${loc}`);
+    showToast('Location shared: ' + loc);
+  };
+
+  window.sendMeetup = function(card, text) {
+    document.querySelectorAll('.meetup-card').forEach(c => c.classList.remove('sent'));
+    card.classList.add('sent');
+    sendChatMessage('📣 ' + text);
+    showToast('Meetup ping sent to team!');
+    setTimeout(() => card.classList.remove('sent'), 3000);
+  };
+
+  window.sendMsg = function() {
+    const input = document.getElementById('msgInput');
+    const text = input.value.trim();
+    if (!text) return;
+    sendChatMessage(text);
+    input.value = '';
+  };
+
+  function sendChatMessage(text) {
+    const msg = {
+      name: myName,
+      avatar: myAvatar,
+      text: text,
+      ts: serverTimestamp()
+    };
+    if (isConnected) {
+      push(ref(db, 'dcom2026/chat'), msg);
+    } else {
+      // Demo mode — local only
+      appendChatBubble({ ...msg, ts: Date.now() }, true);
+    }
+  }
+
+  function renderMembers(data) {
+    const list = document.getElementById('memberList');
+    list.innerHTML = '';
+    Object.entries(data).forEach(([id, m]) => {
+      const isMe = id === myId;
+      const div = document.createElement('div');
+      div.className = 'member' + (isMe ? ' me' : '');
+      const statusClass = m.status === 'Available' || m.status === 'Networking'
+        ? 'tag-available' : m.status === 'In Session' ? 'tag-busy' : 'tag-break';
+      div.innerHTML = `
+        <div class="member-avatar" style="${isMe ? 'border-color:var(--orange)' : ''}">${m.avatar}</div>
+        <div class="member-info">
+          <div class="member-name">${m.name}${isMe ? ' <span class="you-tag">YOU</span>' : ''}</div>
+          <div class="member-loc">${m.location ? '📍 ' + m.location : '—'}</div>
+        </div>
+        <div class="status-tag ${statusClass}">${m.status || 'Available'}</div>
+      `;
+      list.appendChild(div);
+    });
+    const count = Object.keys(data).length;
+    document.getElementById('memberCount').textContent = count + ' online';
+  }
+
+  let lastRenderedMsgs = '';
+  function renderChat(data) {
+    const msgs = Object.values(data).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const key = msgs.map(m => m.text + m.name).join('|');
+    if (key === lastRenderedMsgs) return;
+    lastRenderedMsgs = key;
+
+    const container = document.getElementById('messages');
+    container.innerHTML = '';
+    msgs.forEach(m => appendChatBubble(m, m.name === myName));
+  }
+
+  function appendChatBubble(m, isMe) {
+    const container = document.getElementById('messages');
+    const div = document.createElement('div');
+    div.className = 'msg' + (isMe ? ' mine' : '');
+    const d = new Date(m.ts);
+    const time = isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    div.innerHTML = `
+      <div class="msg-avatar">${m.avatar}</div>
+      <div>
+        <div class="msg-meta">${m.name}${time ? ' · ' + time : ''}</div>
+        <div class="msg-bubble">${m.text}</div>
+      </div>
+    `;
+    container.appendChild(div);
+    container.scrollTop = container.scrollHeight;
+  }
+
+  function showDemoMode() {
+    document.getElementById('demoBar').style.display = 'flex';
+    // Fake teammates for demo
+    renderMembers({
+      demo1: { name: myName, avatar: myAvatar, status: 'Available', location: '' },
+      demo2: { name: 'Alex', avatar: '🐯', status: 'In Session', location: 'Hall B' },
+      demo3: { name: 'Jordan', avatar: '🐸', status: 'On Break', location: 'Café' },
+      demo4: { name: 'Sam', avatar: '🐙', status: 'Networking', location: 'Exhibition' },
+    });
+    appendChatBubble({ name: 'Alex', avatar: '🐯', text: 'Keynote starting in Hall B! 🎤', ts: Date.now() - 60000 }, false);
+    appendChatBubble({ name: 'Jordan', avatar: '🐸', text: 'Grabbing coffee, be there soon ☕', ts: Date.now() - 30000 }, false);
+  }
+
+  function updateMeDisplay(text) {
+    const el = document.getElementById('meStatusText');
+    if (el) el.textContent = text;
+  }
+
+  window.showToast = function(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), 2800);
+  };
+
+  window.selectAvatar = function(btn, emoji) {
+    document.querySelectorAll('.avatar-btn').forEach(b => b.classList.remove('selected'));
+    btn.classList.add('selected');
+    myAvatar = emoji;
+  };
+</script>
+
+<style>
+  :root {
+    --bg: #050507;
+    --surface: #0e0e12;
+    --surface2: #16161d;
+    --border: #222230;
+    --orange: #ff5c1a;
+    --orange2: #ff8c42;
+    --cyan: #00e5cc;
+    --red: #ff3b3b;
+    --text: #f0f0f8;
+    --muted: #5a5a72;
+    --green: #00e5a0;
+    --yellow: #ffd166;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: 'IBM Plex Mono', monospace;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 16px 14px 40px;
+    overflow-x: hidden;
+  }
+
+  /* Scanline overlay */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.08) 2px,
+      rgba(0,0,0,0.08) 4px
+    );
+    pointer-events: none;
+    z-index: 999;
+  }
+
+  /* Glow background */
+  body::before {
+    content: '';
+    position: fixed;
+    top: -200px; left: 50%;
+    transform: translateX(-50%);
+    width: 600px; height: 400px;
+    background: radial-gradient(ellipse, rgba(255,92,26,0.1) 0%, transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .app { position: relative; z-index: 1; max-width: 480px; margin: 0 auto; }
+
+  /* ── HEADER ── */
+  header {
+    padding: 10px 0 18px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 18px;
+  }
+
+  .header-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+
+  .logo-block {}
+
+  .logo-asap {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 13px;
+    letter-spacing: 4px;
+    color: var(--orange);
+    line-height: 1;
+  }
+
+  .logo-main {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 42px;
+    line-height: 0.9;
+    letter-spacing: 2px;
+    color: var(--text);
+  }
+
+  .logo-main span { color: var(--orange); }
+
+  .logo-year {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 13px;
+    letter-spacing: 6px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .header-right { text-align: right; }
+
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(255,92,26,0.12);
+    border: 1px solid rgba(255,92,26,0.3);
+    border-radius: 20px;
+    padding: 4px 10px;
+    font-size: 10px;
+    color: var(--orange);
+    letter-spacing: 1px;
+    margin-bottom: 6px;
+  }
+
+  .live-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--orange);
+    box-shadow: 0 0 6px var(--orange);
+    animation: blink 1.5s ease-in-out infinite;
+  }
+
+  @keyframes blink {
+    0%,100% { opacity:1; } 50% { opacity:0.2; }
+  }
+
+  .member-count {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* ── DEMO BAR ── */
+  #demoBar {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    background: rgba(255,92,26,0.08);
+    border: 1px solid rgba(255,92,26,0.25);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    font-size: 11px;
+    color: var(--orange2);
+  }
+
+  #demoBar a {
+    color: var(--cyan);
+    text-decoration: none;
+    border-bottom: 1px solid var(--cyan);
+  }
+
+  /* ── SETUP ── */
+  .setup-screen {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 28px 24px;
+  }
+
+  .setup-label {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 28px;
+    letter-spacing: 2px;
+    margin-bottom: 4px;
+  }
+
+  .setup-sub { font-size: 11px; color: var(--muted); margin-bottom: 22px; }
+
+  .avatar-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+    margin-bottom: 20px;
+  }
+
+  .avatar-btn {
+    width: 46px; height: 46px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    font-size: 22px;
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.18s;
+  }
+
+  .avatar-btn:hover { border-color: var(--orange); transform: scale(1.08); }
+  .avatar-btn.selected { border-color: var(--orange); background: rgba(255,92,26,0.12); box-shadow: 0 0 12px rgba(255,92,26,0.2); }
+
+  input[type="text"] {
+    width: 100%;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    color: var(--text);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.2s;
+    margin-bottom: 12px;
+  }
+
+  input[type="text"]:focus { border-color: var(--orange); }
+  input::placeholder { color: var(--muted); }
+
+  .btn-join {
+    width: 100%;
+    background: var(--orange);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 13px;
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 18px;
+    letter-spacing: 2px;
+    cursor: pointer;
+    transition: all 0.2s;
+    box-shadow: 0 4px 20px rgba(255,92,26,0.3);
+  }
+
+  .btn-join:hover { transform: translateY(-2px); box-shadow: 0 6px 28px rgba(255,92,26,0.4); }
+
+  /* ── MAIN ── */
+  .main { display: none; }
+
+  .section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    margin-bottom: 12px;
+    overflow: hidden;
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sec-title {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 15px;
+    letter-spacing: 2px;
+    color: var(--orange);
+  }
+
+  .sec-sub { font-size: 10px; color: var(--muted); }
+
+  /* My card */
+  .me-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .me-avatar {
+    width: 46px; height: 46px;
+    border-radius: 12px;
+    background: rgba(255,92,26,0.1);
+    border: 2px solid var(--orange);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 24px;
+    box-shadow: 0 0 14px rgba(255,92,26,0.2);
+  }
+
+  .me-name-big {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 20px;
+    letter-spacing: 1px;
+  }
+
+  .me-status-small { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+  /* Status pills */
+  .status-picker { display: flex; gap: 6px; padding: 12px; flex-wrap: wrap; }
+
+  .status-opt {
+    flex: 1; min-width: 70px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 6px;
+    text-align: center;
+    cursor: pointer;
+    font-size: 10px;
+    font-family: 'IBM Plex Mono', monospace;
+    color: var(--muted);
+    transition: all 0.18s;
+  }
+
+  .status-opt .ico { font-size: 18px; display: block; margin-bottom: 4px; }
+  .status-opt:hover { border-color: var(--orange); color: var(--text); }
+  .status-opt.active { border-color: var(--orange); background: rgba(255,92,26,0.1); color: var(--orange); }
+
+  /* Members */
+  .member-list { padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+
+  .member {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    transition: border-color 0.2s;
+  }
+
+  .member.me { border-color: rgba(255,92,26,0.3); }
+
+  .member-avatar {
+    width: 34px; height: 34px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 17px;
+  }
+
+  .member-info { flex: 1; min-width: 0; }
+  .member-name { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+
+  .you-tag {
+    font-size: 8px;
+    background: var(--orange);
+    color: #fff;
+    border-radius: 4px;
+    padding: 1px 5px;
+    letter-spacing: 1px;
+    font-family: 'Bebas Neue', sans-serif;
+  }
+
+  .member-loc { font-size: 10px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .status-tag {
+    font-size: 9px;
+    padding: 3px 7px;
+    border-radius: 6px;
+    border: 1px solid;
+    white-space: nowrap;
+    font-family: 'IBM Plex Mono', monospace;
+    letter-spacing: 0.3px;
+  }
+
+  .tag-available { color: var(--green); border-color: var(--green); background: rgba(0,229,160,0.07); }
+  .tag-busy { color: var(--yellow); border-color: var(--yellow); background: rgba(255,209,102,0.07); }
+  .tag-break { color: var(--muted); border-color: var(--muted); background: rgba(90,90,114,0.1); }
+
+  /* Location */
+  .location-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 10px; }
+
+  .location-btn {
+    padding: 12px 6px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    cursor: pointer;
+    text-align: center;
+    font-size: 10px;
+    color: var(--muted);
+    transition: all 0.18s;
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+  }
+
+  .location-btn .loc-ico { font-size: 18px; }
+  .location-btn:hover { border-color: var(--cyan); color: var(--text); }
+  .location-btn.selected { border-color: var(--cyan); background: rgba(0,229,204,0.08); color: var(--cyan); }
+
+  /* Meetup */
+  .meetup-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px; }
+
+  .meetup-card {
+    padding: 14px 12px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .meetup-card:hover { border-color: var(--orange); background: rgba(255,92,26,0.06); }
+  .meetup-card.sent { border-color: var(--green); background: rgba(0,229,160,0.06); }
+  .meetup-card .card-ico { font-size: 22px; margin-bottom: 6px; }
+  .meetup-card .card-lbl { font-family: 'Bebas Neue', sans-serif; font-size: 14px; letter-spacing: 1px; }
+  .meetup-card .card-sub { font-size: 9px; color: var(--muted); margin-top: 2px; }
+
+  /* Chat */
+  .messages {
+    max-height: 240px;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .messages::-webkit-scrollbar { width: 3px; }
+  .messages::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+  .msg { display: flex; gap: 8px; animation: fadeUp 0.2s ease; }
+  .msg.mine { flex-direction: row-reverse; }
+
+  @keyframes fadeUp {
+    from { opacity:0; transform: translateY(5px); }
+    to { opacity:1; transform: translateY(0); }
+  }
+
+  .msg-avatar {
+    width: 28px; height: 28px;
+    border-radius: 7px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+
+  .msg-bubble {
+    max-width: 75%;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 7px 11px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .msg.mine .msg-bubble {
+    background: rgba(255,92,26,0.1);
+    border-color: rgba(255,92,26,0.25);
+  }
+
+  .msg-meta { font-size: 9px; color: var(--muted); margin-bottom: 3px; }
+  .msg.mine .msg-meta { text-align: right; }
+
+  .msg-input-row {
+    display: flex;
+    gap: 6px;
+    padding: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .msg-input-row input { margin: 0; flex: 1; }
+
+  .send-btn {
+    background: var(--orange);
+    border: none;
+    border-radius: 10px;
+    padding: 0 16px;
+    color: #fff;
+    cursor: pointer;
+    font-size: 16px;
+    font-family: 'Bebas Neue', sans-serif;
+    letter-spacing: 1px;
+    transition: opacity 0.2s;
+    box-shadow: 0 0 12px rgba(255,92,26,0.25);
+  }
+
+  .send-btn:hover { opacity: 0.85; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 24px; left: 50%;
+    transform: translateX(-50%) translateY(80px);
+    background: var(--surface2);
+    border: 1px solid var(--orange);
+    border-radius: 10px;
+    padding: 10px 18px;
+    font-size: 11px;
+    color: var(--text);
+    transition: transform 0.3s cubic-bezier(0.34,1.56,0.64,1);
+    z-index: 1000;
+    white-space: nowrap;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+  }
+
+  .toast.show { transform: translateX(-50%) translateY(0); }
+
+  /* Firebase setup guide */
+  .firebase-guide {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 22px;
+    margin-bottom: 12px;
+  }
+
+  .firebase-guide h3 {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 18px;
+    letter-spacing: 1px;
+    color: var(--orange);
+    margin-bottom: 12px;
+  }
+
+  .step {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 12px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--muted);
+  }
+
+  .step-num {
+    width: 22px; height: 22px;
+    border-radius: 6px;
+    background: var(--orange);
+    color: #fff;
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 13px;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .step a { color: var(--cyan); text-decoration: none; border-bottom: 1px solid rgba(0,229,204,0.3); }
+
+  .code-hint {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 10px;
+    color: var(--cyan);
+    margin-top: 10px;
+    line-height: 1.8;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- Header -->
+  <header>
+    <div class="header-top">
+      <div class="logo-block">
+        <div class="logo-asap">ASAP</div>
+        <div class="logo-main">D-<span>COM</span></div>
+        <div class="logo-year">2 0 2 6</div>
+      </div>
+      <div class="header-right">
+        <div class="live-pill"><div class="live-dot"></div> LIVE</div>
+        <div class="member-count" id="memberCount">connecting...</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Demo bar -->
+  <div id="demoBar">
+    ⚠️ Demo mode — add your Firebase config in the &lt;script&gt; block for real-time sync.
+    <a href="https://console.firebase.google.com" target="_blank">Setup →</a>
+  </div>
+
+  <!-- Setup Screen -->
+  <div id="setupScreen">
+
+    <!-- Firebase setup guide -->
+    <div class="firebase-guide">
+      <h3>🔥 Firebase Setup (one-time)</h3>
+      <div class="step">
+        <div class="step-num">1</div>
+        <div>Go to <a href="https://console.firebase.google.com" target="_blank">console.firebase.google.com</a> → Create project → name it <strong>dcom2026</strong></div>
+      </div>
+      <div class="step">
+        <div class="step-num">2</div>
+        <div>In the project: <strong>Build → Realtime Database → Create database</strong> (start in test mode)</div>
+      </div>
+      <div class="step">
+        <div class="step-num">3</div>
+        <div>Go to <strong>Project Settings → Your Apps → Add Web App</strong> → copy the config object</div>
+      </div>
+      <div class="step">
+        <div class="step-num">4</div>
+        <div>Open this HTML file in a text editor → paste your config inside the <strong>firebaseConfig</strong> block at the top of the &lt;script&gt;</div>
+      </div>
+      <div class="code-hint">
+        apiKey: "AIza..."<br>
+        authDomain: "dcom2026.firebaseapp.com"<br>
+        databaseURL: "https://dcom2026-default-rtdb..."<br>
+        projectId: "dcom2026"<br>
+        ...
+      </div>
+    </div>
+
+    <div class="setup-screen">
+      <div class="setup-label">Join the Hub</div>
+      <div class="setup-sub">Pick your avatar and enter your name</div>
+      <div class="avatar-row">
+        <button class="avatar-btn selected" onclick="selectAvatar(this,'🦊')">🦊</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🐯')">🐯</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🐸')">🐸</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🐙')">🐙</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🦋')">🦋</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🐬')">🐬</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🦅')">🦅</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🐲')">🐲</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🦁')">🦁</button>
+        <button class="avatar-btn" onclick="selectAvatar(this,'🐻')">🐻</button>
+      </div>
+      <input type="text" id="nameInput" placeholder="Your name..." maxlength="20"
+        onkeydown="if(event.key==='Enter') joinTeam()">
+      <button class="btn-join" onclick="joinTeam()">ENTER D-COM 2026 →</button>
+    </div>
+  </div>
+
+  <!-- Main App -->
+  <div class="main" id="mainApp">
+
+    <!-- My Status -->
+    <div class="section">
+      <div class="sec-head">
+        <span class="sec-title">My Status</span>
+        <span class="sec-sub">visible to all team</span>
+      </div>
+      <div class="me-card">
+        <div class="me-avatar" id="meAvatarDisplay">🦊</div>
+        <div>
+          <div class="me-name-big" id="meNameDisplay">—</div>
+          <div class="me-status-small" id="meStatusText">🟢 Available</div>
+        </div>
+      </div>
+      <div class="status-picker">
+        <div class="status-opt active" onclick="setMyStatus(this,'Available','🟢')">
+          <span class="ico">🟢</span>Available
+        </div>
+        <div class="status-opt" onclick="setMyStatus(this,'In Session','🎤')">
+          <span class="ico">🎤</span>In Session
+        </div>
+        <div class="status-opt" onclick="setMyStatus(this,'On Break','☕')">
+          <span class="ico">☕</span>On Break
+        </div>
+        <div class="status-opt" onclick="setMyStatus(this,'Networking','🤝')">
+          <span class="ico">🤝</span>Networking
+        </div>
+      </div>
+    </div>
+
+    <!-- Team -->
+    <div class="section">
+      <div class="sec-head">
+        <span class="sec-title">Team Online</span>
+        <div class="live-dot"></div>
+      </div>
+      <div class="member-list" id="memberList"></div>
+    </div>
+
+    <!-- Location -->
+    <div class="section">
+      <div class="sec-head">
+        <span class="sec-title">My Location</span>
+        <span class="sec-sub">tap to broadcast</span>
+      </div>
+      <div class="location-grid">
+        <div class="location-btn" onclick="shareLocation(this,'Main Stage')">
+          <span class="loc-ico">🎤</span>Main Stage
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Hall A')">
+          <span class="loc-ico">🏛️</span>Hall A
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Hall B')">
+          <span class="loc-ico">🏛️</span>Hall B
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Exhibition')">
+          <span class="loc-ico">🗂️</span>Exhibition
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Café')">
+          <span class="loc-ico">☕</span>Café
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Outside')">
+          <span class="loc-ico">🌿</span>Outside
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Workshop')">
+          <span class="loc-ico">🛠️</span>Workshop
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'VIP Lounge')">
+          <span class="loc-ico">⭐</span>VIP Lounge
+        </div>
+        <div class="location-btn" onclick="shareLocation(this,'Parking')">
+          <span class="loc-ico">🚗</span>Parking
+        </div>
+      </div>
+    </div>
+
+    <!-- Meetup -->
+    <div class="section">
+      <div class="sec-head">
+        <span class="sec-title">Quick Ping</span>
+        <span class="sec-sub">sends to team chat</span>
+      </div>
+      <div class="meetup-grid">
+        <div class="meetup-card" onclick="sendMeetup(this,'Lunch together — 12:30 at Café 🍜')">
+          <div class="card-ico">🍜</div>
+          <div class="card-lbl">Lunch</div>
+          <div class="card-sub">12:30 at Café</div>
+        </div>
+        <div class="meetup-card" onclick="sendMeetup(this,'Meet at entrance in 5 min 📍')">
+          <div class="card-ico">📍</div>
+          <div class="card-lbl">Meet Up</div>
+          <div class="card-sub">entrance in 5 min</div>
+        </div>
+        <div class="meetup-card" onclick="sendMeetup(this,'Heading to Main Stage now 🎤')">
+          <div class="card-ico">🎤</div>
+          <div class="card-lbl">Main Stage</div>
+          <div class="card-sub">heading there now</div>
+        </div>
+        <div class="meetup-card" onclick="sendMeetup(this,'Calling a ride — heading back 🚕')">
+          <div class="card-ico">🚕</div>
+          <div class="card-lbl">Ride Back</div>
+          <div class="card-sub">calling a ride</div>
+        </div>
+        <div class="meetup-card" onclick="sendMeetup(this,'Great talk happening in Hall A — come! 🔥')">
+          <div class="card-ico">🔥</div>
+          <div class="card-lbl">Hot Talk</div>
+          <div class="card-sub">Hall A — come!</div>
+        </div>
+        <div class="meetup-card" onclick="sendMeetup(this,'After-party time! Meet at the exit 🎉')">
+          <div class="card-ico">🎉</div>
+          <div class="card-lbl">After-party</div>
+          <div class="card-sub">meet at exit</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chat -->
+    <div class="section">
+      <div class="sec-head">
+        <span class="sec-title">Team Chat</span>
+        <div class="live-dot"></div>
+      </div>
+      <div class="messages" id="messages"></div>
+      <div class="msg-input-row">
+        <input type="text" id="msgInput" placeholder="Message team..."
+          onkeydown="if(event.key==='Enter') sendMsg()">
+        <button class="send-btn" onclick="sendMsg()">SEND</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+</body>
+</html>
